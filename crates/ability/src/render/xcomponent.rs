@@ -216,10 +216,10 @@ fn register_gestures(
             let Some(phase) = gesture_phase(&event.event_action_type) else {
                 return;
             };
+            // 2-in-1 touchpads surface two-finger scrolls as pan gestures whose
+            // pointer reports SourceType::Mouse, so mouse-source pans must pass
+            // through; the windowing layer filters by tool (Touchpad vs Finger).
             let pointer = event.input.map(PointerInputData::from);
-            if pointer.as_ref().is_some_and(is_mouse_pointer) {
-                return;
-            }
             let pan_event = if phase == GesturePhase::Cancel {
                 pan_tracker.borrow_mut().cancel(pointer)
             } else {
