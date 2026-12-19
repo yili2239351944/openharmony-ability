@@ -240,6 +240,33 @@ impl OpenHarmonyApp {
         }
     }
 
+    /// Show or hide the system keyboard for the window's text input (winit's
+    /// `set_ime_allowed`): the first focus attaches the native editor, and the
+    /// keyboard shows through it; a lost focus hides it without detaching.
+    /// Call only on the N-API/UI thread.
+    pub fn set_ime_enabled(&self, window_id: i64, enabled: bool) -> Result<()> {
+        self.ensure_input_main_thread()?;
+        let ime = if window_id == 0 {
+            self.ime.borrow().clone()
+        } else {
+            self.sub_ime.borrow().get(&window_id).cloned()
+        };
+        let Some(ime) = ime else {
+            return Err(Error::from_reason(format!(
+                "Native IME is not ready for window {window_id}"
+            )));
+        };
+        if enabled {
+            // The controller may already own the editor; a failed attach is not fatal
+            // when another window's editor just had it — showing recovers the proxy.
+            let _ = ime.try_attach();
+            ime.try_show_keyboard()?;
+        } else {
+            ime.try_hide_keyboard()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn drain_input(&self) {
         // Native focus and drag callbacks can reenter while the application handler runs.
         // Leave the queue intact until the scheduled main-thread turn can own the handler.
