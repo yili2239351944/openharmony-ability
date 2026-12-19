@@ -260,9 +260,9 @@ impl OpenHarmonyApp {
             // The controller may already own the editor; a failed attach is not fatal
             // when another window's editor just had it — showing recovers the proxy.
             let _ = ime.try_attach();
-            ime.try_show_keyboard()?;
+            ime.try_show_keyboard().map_err(|error| Error::from_reason(error.to_string()))?;
         } else {
-            ime.try_hide_keyboard()?;
+            ime.try_hide_keyboard().map_err(|error| Error::from_reason(error.to_string()))?;
         }
         Ok(())
     }
