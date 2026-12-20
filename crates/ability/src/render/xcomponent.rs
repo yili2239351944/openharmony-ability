@@ -21,12 +21,14 @@ use ohos_xcomponent_binding::{TouchPointTool, XComponentOffset, XComponentSize};
 use crate::KeyboardEventData;
 use crate::{
     set_main_thread_env, ArkUiInputEvent, AxisEventData, Event, GestureEvent, GesturePhase,
-    InputEvent, KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PointerInputData, Rect,
+    InputEvent, KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PinchGestureEvent, PointerInputData, Rect,
     Size, SwipeGestureEvent, TapGestureEvent, XComponentInputEvent,
 };
 
 const PAN_GESTURE_DISTANCE: f64 = 8.0;
 const SWIPE_GESTURE_MIN_SPEED: f64 = 100.0;
+/// Pinch distance threshold (vp): the fingers must travel this far apart to start a pinch.
+const PINCH_GESTURE_DISTANCE: f64 = 5.0;
 
 #[cfg(feature = "keyboard")]
 pub(crate) fn request_xcomponent_focus(component: &XComponent) -> Result<()> {
@@ -296,6 +298,60 @@ fn register_gestures(
         }
     };
     gestures.push(swipe);
+
+    let pinch_app = app.clone();
+    let pinch_owner = render_owner.to_owned();
+    let pinch = match Gesture::create_pinch_gesture(2, PINCH_GESTURE_DISTANCE) {
+        Ok(pinch) => pinch,
+        Err(error) => {
+            release_gestures(xcomponent, &mut gestures);
+            return Err(Error::from_reason(error.reason.to_string()));
+        }
+    };
+    for action in [
+        GestureEventAction::Accept,
+        GestureEventAction::Update,
+        GestureEventAction::End,
+        GestureEventAction::Cancel,
+    ] {
+        let pinch_cb_app = pinch_app.clone();
+        let pinch_cb_owner = pinch_owner.clone();
+        if let Err(error) = pinch.on_gesture(action, move |event| {
+            let Some(phase) = gesture_phase(&event.event_action_type) else {
+                return;
+            };
+            let Some(pointer) = event.input.map(PointerInputData::from) else {
+                return;
+            };
+            let GestureData::Pinch(data) = event.event_action_data else {
+                return;
+            };
+            dispatch_input(
+                &pinch_cb_app,
+                &pinch_cb_owner,
+                InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Pinch(
+                    PinchGestureEvent {
+                        pointer,
+                        phase,
+                        scale: data.scale,
+                        center_x: data.center_x,
+                        center_y: data.center_y,
+                    },
+                ))),
+            );
+        }) {
+            release_gestures(xcomponent, &mut gestures);
+            return Err(Error::from_reason(error.reason.to_string()));
+        }
+    }
+    if let Err(error) = xcomponent.add_gesture_ref(&pinch, None, None) {
+        pinch
+            .dispose()
+            .map_err(|dispose_error| Error::from_reason(dispose_error.reason.to_string()))?;
+        release_gestures(xcomponent, &mut gestures);
+        return Err(Error::from_reason(error.reason.to_string()));
+    }
+    gestures.push(pinch);
 
     Ok(gestures)
 }
