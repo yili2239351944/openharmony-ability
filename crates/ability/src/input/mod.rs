@@ -221,6 +221,7 @@ pub enum GestureEvent {
     Tap(TapGestureEvent),
     Pan(PanGestureEvent),
     Swipe(SwipeGestureEvent),
+    Pinch(PinchGestureEvent),
 }
 
 /// System-recognized single tap with its originating pointer data.
@@ -263,6 +264,18 @@ pub struct SwipeGestureEvent {
     pub phase: GesturePhase,
     pub angle: f32,
     pub velocity: f32,
+}
+
+/// Pinch data supplied by ArkUI: `scale` is cumulative since the gesture began, the
+/// center in physical pixels. A 2-in-1 touchpad's two-finger pinch arrives here; a
+/// touch screen's is the raw multi-touch stream's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinchGestureEvent {
+    pub pointer: PointerInputData,
+    pub phase: GesturePhase,
+    pub scale: f32,
+    pub center_x: f32,
+    pub center_y: f32,
 }
 
 #[derive(Clone)]
