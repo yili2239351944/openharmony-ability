@@ -326,6 +326,11 @@ fn register_gestures(
             let GestureData::Pinch(data) = event.event_action_data else {
                 return;
             };
+            // Only the touchpad’s pinch is translated (to a magnify); a finger pinch is the
+            // raw multi-touch stream’s and is left to the rendering framework.
+            if !is_mouse_pointer(&pointer) && pointer.tool_type != UIInputToolType::Touchpad {
+                return;
+            }
             dispatch_input(
                 &pinch_cb_app,
                 &pinch_cb_owner,
