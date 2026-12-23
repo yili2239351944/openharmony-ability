@@ -209,6 +209,10 @@ pub struct AxisEventData {
     pub delta_y: f64,
     /// Native wheel step. Zero means unavailable or not a discrete wheel.
     pub scroll_step: i32,
+    /// Continuous axis lifecycle phase (API 15+); absent on lower APIs or discrete wheels.
+    pub phase: Option<GesturePhase>,
+    /// Touchpad two-finger pinch scale factor when a pinch axis is present.
+    pub pinch_scale: Option<f64>,
 }
 
 /// System-recognized gestures emitted according to [`TouchInputDelivery`].
@@ -220,8 +224,8 @@ pub struct AxisEventData {
 pub enum GestureEvent {
     Tap(TapGestureEvent),
     Pan(PanGestureEvent),
-    Swipe(SwipeGestureEvent),
     Pinch(PinchGestureEvent),
+    Swipe(SwipeGestureEvent),
 }
 
 /// System-recognized single tap with its originating pointer data.
@@ -257,6 +261,21 @@ pub struct PanGestureEvent {
     pub velocity_y: f32,
 }
 
+/// Two-finger pinch gesture data supplied by ArkUI.
+///
+/// `scale` is the cumulative scale factor and `delta_scale` is the change since the previous
+/// callback (`scale - 1.0` on [`GesturePhase::Start`]). `center_x` and `center_y` are in
+/// physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinchGestureEvent {
+    pub pointer: PointerInputData,
+    pub phase: GesturePhase,
+    pub scale: f32,
+    pub delta_scale: f32,
+    pub center_x: f32,
+    pub center_y: f32,
+}
+
 /// Fast-swipe data supplied by ArkUI for fling or momentum handling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwipeGestureEvent {
@@ -264,18 +283,6 @@ pub struct SwipeGestureEvent {
     pub phase: GesturePhase,
     pub angle: f32,
     pub velocity: f32,
-}
-
-/// Pinch data supplied by ArkUI: `scale` is cumulative since the gesture began, the
-/// center in physical pixels. A 2-in-1 touchpad's two-finger pinch arrives here; a
-/// touch screen's is the raw multi-touch stream's.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PinchGestureEvent {
-    pub pointer: PointerInputData,
-    pub phase: GesturePhase,
-    pub scale: f32,
-    pub center_x: f32,
-    pub center_y: f32,
 }
 
 #[derive(Clone)]
