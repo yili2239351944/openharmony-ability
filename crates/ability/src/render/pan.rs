@@ -24,6 +24,15 @@ pub(crate) fn is_mouse_pointer(pointer: &PointerInputData) -> bool {
     pointer.source_type == ohos_arkui_binding::arkui_input_binding::UIInputSourceType::Mouse
         || pointer.tool_type == ohos_arkui_binding::arkui_input_binding::UIInputToolType::Mouse
 }
+/// A pointer the pinch ignores: a real mouse (a mouse cannot pinch). A 2-in-1
+/// touchpad reports `SourceType::Mouse` for its gestures but its tool is
+/// `Touchpad`, and those are this feature's own input — the same
+/// accommodation the pan path documents.
+fn rejects_pinch(pointer: &PointerInputData) -> bool {
+    is_mouse_pointer(pointer)
+        && pointer.tool_type
+            != ohos_arkui_binding::arkui_input_binding::UIInputToolType::Touchpad
+}
 
 /// Owns the cumulative native Pinch scale for one live surface and gesture (official).
 #[derive(Default)]
@@ -65,10 +74,10 @@ impl PinchTracker {
         let phase = gesture_phase(&event.event_action_type)?;
         let pointer = event.input.map(PointerInputData::from);
         let pinch_event = match phase {
-            GesturePhase::Cancel => self.cancel(pointer.filter(|p| !is_mouse_pointer(p))),
+            GesturePhase::Cancel => self.cancel(pointer.filter(|p| !rejects_pinch(p))),
             GesturePhase::End => {
                 let pointer = match pointer {
-                    Some(p) if !is_mouse_pointer(&p) => p,
+                    Some(p) if !rejects_pinch(&p) => p,
                     _ => self.active_pointer()?,
                 };
                 let GestureData::Pinch(data) = &event.event_action_data else {
@@ -89,7 +98,7 @@ impl PinchTracker {
                     self.reset();
                 }
                 let pointer = match pointer {
-                    Some(p) if !is_mouse_pointer(&p) => Some(p),
+                    Some(p) if !rejects_pinch(&p) => Some(p),
                     _ => self.active_pointer(),
                 }?;
                 let GestureData::Pinch(data) = &event.event_action_data else {
