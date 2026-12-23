@@ -315,6 +315,16 @@ fn register_gestures(
         | GestureEventAction::End
         | GestureEventAction::Cancel;
     if let Err(error) = pinch.on_gesture(continuous_actions, move |event| {
+        // Diagnostic (temporary): does the pinch recognizer fire for the touchpad,
+        // and with which tool/source metadata?
+        if let Some(p) = event.input.map(PointerInputData::from) {
+            crate::warn!(
+                "pinch callback: action={:?} tool={:?} source={:?}",
+                event.event_action_type,
+                p.tool_type,
+                p.source_type
+            );
+        }
         if !pinch_app.is_render_surface_active(&pinch_owner) {
             pinch_tracker.borrow_mut().reset();
             return;
