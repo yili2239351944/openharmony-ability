@@ -1,5 +1,5 @@
 use ohos_arkui_binding::gesture::gesture_data::{GestureData, GestureEventData};
-use ohos_arkui_binding::gesture::gesture_event::GestureEventAction;
+use ohos_arkui_binding::types::gesture_event::GestureEventAction;
 
 use crate::{GesturePhase, PanGestureEvent, PinchGestureEvent, PointerInputData};
 
