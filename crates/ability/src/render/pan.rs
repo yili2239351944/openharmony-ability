@@ -1,4 +1,113 @@
-use crate::{GesturePhase, PanGestureEvent, PointerInputData};
+use ohos_arkui_binding::gesture::gesture_data::{GestureData, GestureEventData};
+use ohos_arkui_binding::gesture::gesture_event::GestureEventAction;
+
+use crate::{GesturePhase, PanGestureEvent, PinchGestureEvent, PointerInputData};
+
+
+/// The phase an ArkUI gesture callback reports (official mapping).
+pub(crate) fn gesture_phase(action: &GestureEventAction) -> Option<GesturePhase> {
+    if action.contains(GestureEventAction::Accept) {
+        Some(GesturePhase::Start)
+    } else if action.contains(GestureEventAction::Update) {
+        Some(GesturePhase::Update)
+    } else if action.contains(GestureEventAction::End) {
+        Some(GesturePhase::End)
+    } else if action.contains(GestureEventAction::Cancel) {
+        Some(GesturePhase::Cancel)
+    } else {
+        None
+    }
+}
+
+/// Whether the pointer is the mouse (never a touchpad pinch's).
+pub(crate) fn is_mouse_pointer(pointer: &PointerInputData) -> bool {
+    pointer.source_type == ohos_arkui_binding::arkui_input_binding::UIInputSourceType::Mouse
+        || pointer.tool_type == ohos_arkui_binding::arkui_input_binding::UIInputToolType::Mouse
+}
+
+/// Owns the cumulative native Pinch scale for one live surface and gesture (official).
+#[derive(Default)]
+pub(crate) struct PinchTracker {
+    previous: Option<PinchGestureEvent>,
+}
+
+impl PinchTracker {
+    pub(crate) fn reset(&mut self) {
+        self.previous = None;
+    }
+
+    fn active_pointer(&self) -> Option<PointerInputData> {
+        self.previous.map(|event| event.pointer)
+    }
+
+    fn update(&mut self, mut event: PinchGestureEvent) -> Option<PinchGestureEvent> {
+        let base_scale = match event.phase {
+            GesturePhase::Start => 1.0,
+            GesturePhase::Update | GesturePhase::End => self.previous?.scale,
+            GesturePhase::Cancel => return self.cancel(Some(event.pointer)),
+        };
+        event.delta_scale = event.scale - base_scale;
+        self.previous = (event.phase != GesturePhase::End).then_some(event);
+        Some(event)
+    }
+
+    fn cancel(&mut self, pointer: Option<PointerInputData>) -> Option<PinchGestureEvent> {
+        let mut event = self.previous.take()?;
+        event.pointer = pointer.unwrap_or(event.pointer);
+        event.phase = GesturePhase::Cancel;
+        event.delta_scale = 0.0;
+        Some(event)
+    }
+
+    /// The official `GestureTrackers::route_pinch`, minus the terminal-pointer
+    /// resolution details our beta.6 pointer data cannot carry (no device id).
+    pub(crate) fn route_pinch(&mut self, event: &GestureEventData) -> Option<PinchGestureEvent> {
+        let phase = gesture_phase(&event.event_action_type)?;
+        let pointer = event.input.map(PointerInputData::from);
+        let pinch_event = match phase {
+            GesturePhase::Cancel => self.cancel(pointer.filter(|p| !is_mouse_pointer(p))),
+            GesturePhase::End => {
+                let pointer = match pointer {
+                    Some(p) if !is_mouse_pointer(&p) => p,
+                    _ => self.active_pointer()?,
+                };
+                let GestureData::Pinch(data) = &event.event_action_data else {
+                    self.reset();
+                    return None;
+                };
+                self.update(PinchGestureEvent {
+                    pointer,
+                    phase,
+                    scale: data.scale,
+                    delta_scale: 0.0,
+                    center_x: data.center_x,
+                    center_y: data.center_y,
+                })
+            }
+            GesturePhase::Start | GesturePhase::Update => {
+                if phase == GesturePhase::Start {
+                    self.reset();
+                }
+                let pointer = match pointer {
+                    Some(p) if !is_mouse_pointer(&p) => Some(p),
+                    _ => self.active_pointer(),
+                }?;
+                let GestureData::Pinch(data) = &event.event_action_data else {
+                    return None;
+                };
+                self.update(PinchGestureEvent {
+                    pointer,
+                    phase,
+                    scale: data.scale,
+                    delta_scale: 0.0,
+                    center_x: data.center_x,
+                    center_y: data.center_y,
+                })
+            }
+        }?;
+        Some(pinch_event)
+    }
+}
 
 /// Owns the cumulative native Pan offset for one live surface and gesture.
 #[derive(Default)]
