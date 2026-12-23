@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use super::pan::PanTracker;
+use super::pan::{PanTracker, PinchTracker};
 
 use napi_ohos::{Env, Error, Result};
 use ohos_arkui_binding::arkui_input_binding::{UIInputSourceType, UIInputToolType};
@@ -21,14 +21,12 @@ use ohos_xcomponent_binding::{TouchPointTool, XComponentOffset, XComponentSize};
 use crate::KeyboardEventData;
 use crate::{
     set_main_thread_env, ArkUiInputEvent, AxisEventData, Event, GestureEvent, GesturePhase,
-    InputEvent, KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PinchGestureEvent, PointerInputData, Rect,
+    InputEvent, KeyboardInputDelivery, OpenHarmonyApp, PanGestureEvent, PointerInputData, Rect,
     Size, SwipeGestureEvent, TapGestureEvent, XComponentInputEvent,
 };
 
 const PAN_GESTURE_DISTANCE: f64 = 8.0;
 const SWIPE_GESTURE_MIN_SPEED: f64 = 100.0;
-/// Pinch distance threshold (vp): the fingers must travel this far apart to start a pinch.
-const PINCH_GESTURE_DISTANCE: f64 = 5.0;
 
 #[cfg(feature = "keyboard")]
 pub(crate) fn request_xcomponent_focus(component: &XComponent) -> Result<()> {
@@ -167,8 +165,9 @@ fn register_gestures(
     render_owner: &str,
     app: &OpenHarmonyApp,
     pan_tracker: Rc<RefCell<PanTracker>>,
+    pinch_tracker: Rc<RefCell<PinchTracker>>,
 ) -> Result<Vec<Gesture>> {
-    let mut gestures = Vec::with_capacity(3);
+    let mut gestures = Vec::with_capacity(4);
 
     let tap_app = app.clone();
     let tap_owner = render_owner.to_owned();
@@ -299,55 +298,37 @@ fn register_gestures(
     };
     gestures.push(swipe);
 
+    // The official pinch registration: one callback over the continuous actions,
+    // its cumulative scale tracked by PinchTracker and dispatched as
+    // GestureEvent::Pinch. Two fingers, the same threshold as the pan.
     let pinch_app = app.clone();
     let pinch_owner = render_owner.to_owned();
-    let pinch = match Gesture::create_pinch_gesture(2, PINCH_GESTURE_DISTANCE) {
+    let pinch = match Gesture::create_pinch_gesture(2, PAN_GESTURE_DISTANCE) {
         Ok(pinch) => pinch,
         Err(error) => {
             release_gestures(xcomponent, &mut gestures);
             return Err(Error::from_reason(error.reason.to_string()));
         }
     };
-    for action in [
-        GestureEventAction::Accept,
-        GestureEventAction::Update,
-        GestureEventAction::End,
-        GestureEventAction::Cancel,
-    ] {
-        let pinch_cb_app = pinch_app.clone();
-        let pinch_cb_owner = pinch_owner.clone();
-        if let Err(error) = pinch.on_gesture(action, move |event| {
-            let Some(phase) = gesture_phase(&event.event_action_type) else {
-                return;
-            };
-            let Some(pointer) = event.input.map(PointerInputData::from) else {
-                return;
-            };
-            let GestureData::Pinch(data) = event.event_action_data else {
-                return;
-            };
-            // Only the touchpad’s pinch is translated (to a magnify); a finger pinch is the
-            // raw multi-touch stream’s and is left to the rendering framework.
-            if !is_mouse_pointer(&pointer) && pointer.tool_type != UIInputToolType::Touchpad {
-                return;
-            }
-            dispatch_input(
-                &pinch_cb_app,
-                &pinch_cb_owner,
-                InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Pinch(
-                    PinchGestureEvent {
-                        pointer,
-                        phase,
-                        scale: data.scale,
-                        center_x: data.center_x,
-                        center_y: data.center_y,
-                    },
-                ))),
-            );
-        }) {
-            release_gestures(xcomponent, &mut gestures);
-            return Err(Error::from_reason(error.reason.to_string()));
+    let continuous_actions = GestureEventAction::Accept
+        | GestureEventAction::Update
+        | GestureEventAction::End
+        | GestureEventAction::Cancel;
+    if let Err(error) = pinch.on_gesture(continuous_actions, move |event| {
+        if !pinch_app.is_render_surface_active(&pinch_owner) {
+            pinch_tracker.borrow_mut().reset();
+            return;
         }
+        if let Some(pinch_event) = pinch_tracker.borrow_mut().route_pinch(&event) {
+            dispatch_input(
+                &pinch_app,
+                &pinch_owner,
+                InputEvent::ArkUi(ArkUiInputEvent::Gesture(GestureEvent::Pinch(pinch_event))),
+            );
+        }
+    }) {
+        release_gestures(xcomponent, &mut gestures);
+        return Err(Error::from_reason(error.reason.to_string()));
     }
     if let Err(error) = xcomponent.add_gesture_ref(&pinch, None, None) {
         pinch
@@ -432,6 +413,7 @@ pub fn render_for_window(
 
     let xc = xcomponent.clone();
     let pan_tracker = Rc::new(RefCell::new(PanTracker::default()));
+    let pinch_tracker = Rc::new(RefCell::new(PinchTracker::default()));
     let created_pan_tracker = pan_tracker.clone();
 
     let on_surface_created_app = app.clone();
@@ -663,14 +645,26 @@ pub fn render_for_window(
     let on_axis_event_app = app.clone();
     let on_axis_event_owner = render_owner.clone();
     xcomponent.on_ui_input_event(move |_, data| {
+        let pointer = PointerInputData::from_arkui_event(&data);
+        let delta_x = data.get_scroll_delta_x().unwrap_or_default();
+        let delta_y = data.get_scroll_delta_y().unwrap_or_default();
+        #[cfg(feature = "mouse")]
+        let scroll_step = data.axis_scroll_step();
+        #[cfg(not(feature = "mouse"))]
+        let scroll_step = 0;
+        // The official pinch reading: the axis event carries the two-finger pinch
+        // as a cumulative scale (2-in-1 touchpads deliver it here, not as a pan).
+        let raw_scale = data.axis_pinch_scale_value();
+        let present = raw_scale != 1.0 || (delta_x == 0.0 && delta_y == 0.0 && scroll_step == 0);
+        let pinch_scale =
+            (raw_scale.is_finite() && raw_scale > 0.0 && present).then_some(raw_scale);
         let event = AxisEventData {
-            pointer: PointerInputData::from_arkui_event(&data),
-            delta_x: data.get_scroll_delta_x().unwrap_or_default(),
-            delta_y: data.get_scroll_delta_y().unwrap_or_default(),
-            #[cfg(feature = "mouse")]
-            scroll_step: data.axis_scroll_step(),
-            #[cfg(not(feature = "mouse"))]
-            scroll_step: 0,
+            pointer,
+            delta_x,
+            delta_y,
+            scroll_step,
+            phase: None,
+            pinch_scale,
         };
         dispatch_input(
             &on_axis_event_app,
@@ -779,7 +773,7 @@ pub fn render_for_window(
     }
 
     if touch_input_delivery.delivers_arkui_gestures() {
-        let gestures = register_gestures(&xcomponent_native, &render_owner, &app, pan_tracker)?;
+        let gestures = register_gestures(&xcomponent_native, &render_owner, &app, pan_tracker, pinch_tracker)?;
         app.set_render_gestures(&render_owner, gestures)?;
     }
 
